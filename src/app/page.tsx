@@ -26,7 +26,7 @@ type ChatMessage = {
   evidenceScore?: number;
 };
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+const API_URL = "";
 
 export default function Home() {
   const [loading, setLoading] = useState(false);
@@ -41,6 +41,7 @@ export default function Home() {
     "Suba seus projetos/documentos no Banco Nativo e comece.",
   );
   const [useLLM, setUseLLM] = useState(false);
+  const [repoPath, setRepoPath] = useState("");
 
   useEffect(() => {
     void loadDocuments();
@@ -96,6 +97,33 @@ export default function Home() {
       setStatusMessage(
         "Upload falhou. Verifique o backend e os tipos de arquivo.",
       );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSyncRepo = async () => {
+    if (!repoPath.trim()) return;
+    setUploading(true);
+    setStatusMessage(`Sincronizando repositório ${repoPath}… Isso pode demorar vários minutos.`);
+    
+    try {
+      const response = await fetch(`${API_URL}/api/repo/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ directory_path: repoPath }),
+      });
+      if (!response.ok) {
+        const err = await response.json();
+        throw new Error(err.detail || "Falha na sincronização");
+      }
+      const data = await response.json();
+      setStatusMessage(`${data.documents_indexed} arquivos e ${data.chunks_created} trechos indexados!`);
+      void loadDocuments();
+      setRepoPath("");
+    } catch (error: any) {
+      console.error(error);
+      setStatusMessage(`Erro: ${error.message}`);
     } finally {
       setUploading(false);
     }
@@ -215,6 +243,23 @@ export default function Home() {
                   />
                   {uploading ? "Indexando…" : "Enviar documentos"}
                 </label>
+              </div>
+
+              <div className="mt-4 flex gap-2">
+                <input
+                  type="text"
+                  value={repoPath}
+                  onChange={(e) => setRepoPath(e.target.value)}
+                  placeholder="Caminho do Projeto Local (Ex: C:\Projetos\MeuApp)"
+                  className="flex-1 rounded-xl border border-white/10 bg-slate-950/70 px-4 text-sm text-white outline-none focus:border-purple-400"
+                />
+                <button
+                  onClick={handleSyncRepo}
+                  disabled={uploading || !repoPath.trim()}
+                  className="rounded-xl bg-purple-600/80 px-4 py-2 text-sm font-semibold text-white hover:bg-purple-500 disabled:opacity-50"
+                >
+                  Sincronizar Repo
+                </button>
               </div>
 
               <div className="mt-5 grid gap-3">

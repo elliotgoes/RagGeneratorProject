@@ -36,45 +36,55 @@ def extract_text_from_file(file_path: Path) -> tuple[str, int]:
             extracted = page.extract_text() or ""
             pages.append(extracted)
         text = "\n\n".join(pages)
-        return normalize_text(text), len(pages)
+        return text, len(pages) # Not fully normalized to keep code indentation
 
     if suffix == ".docx":
         document = DocxDocument(str(file_path))
         paragraphs = [p.text for p in document.paragraphs if p.text.strip()]
         text = "\n\n".join(paragraphs)
-        return normalize_text(text), 1
+        return text, 1
 
-    if suffix in {".txt", ".md", ".markdown"}:
-        text = file_path.read_text(encoding="utf-8", errors="ignore")
-        return normalize_text(text), 1
-
-    raise ValueError(f"Formato não suportado: {suffix}")
+    # Generic text/code reader
+    text = file_path.read_text(encoding="utf-8", errors="ignore")
+    return text, 1
 
 
-def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> List[str]:
-    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
-    if not paragraphs:
-        return []
+def chunk_text(text: str, extension: str, chunk_size: int = 1500, overlap: int = 200) -> List[str]:
+    try:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter, Language
+    except ImportError:
+        # Fallback to simple chunking if langchain is not installed
+        return [text[i:i+chunk_size] for i in range(0, len(text), chunk_size - overlap)] or [""]
 
-    chunks: List[str] = []
-    current: List[str] = []
-    current_length = 0
-
-    for paragraph in paragraphs:
-        paragraph_length = len(paragraph)
-        if current and current_length + paragraph_length + 1 > chunk_size:
-            chunks.append("\n".join(current))
-            current = [paragraph]
-            current_length = paragraph_length
-        else:
-            current.append(paragraph)
-            current_length += paragraph_length + 1
-
-    if current:
-        chunks.append("\n".join(current))
-
+    mapping = {
+        ".py": Language.PYTHON,
+        ".js": Language.JS,
+        ".ts": Language.TS,
+        ".tsx": Language.TS,
+        ".cpp": Language.CPP,
+        ".go": Language.GO,
+        ".java": Language.JAVA,
+        ".md": Language.MARKDOWN,
+        ".html": Language.HTML,
+        ".rs": Language.RUST,
+        ".rb": Language.RUBY,
+        ".php": Language.PHP
+    }
+    
+    lang = mapping.get(extension.lower())
+    
+    if lang:
+        splitter = RecursiveCharacterTextSplitter.from_language(
+            language=lang, chunk_size=chunk_size, chunk_overlap=overlap
+        )
+    else:
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size, chunk_overlap=overlap
+        )
+        
+    chunks = splitter.split_text(text)
     if not chunks:
-        return [text[:chunk_size]]
+        return [text[:chunk_size]] if text else []
     return chunks
 
 
@@ -116,7 +126,7 @@ class KnowledgeBaseService:
 
     def add_document(self, file_path: Path, original_name: str) -> Dict[str, Any]:
         text, page_count = extract_text_from_file(file_path)
-        chunks = chunk_text(text)
+        chunks = chunk_text(text, extension=file_path.suffix)
         
         # Remove chunks antigos se o arquivo tiver o mesmo nome
         existing = self.collection.get(where={"document_name": original_name})
@@ -157,6 +167,37 @@ class KnowledgeBaseService:
             "pages": page_count,
             "chunk_count": len(chunks),
             "created_at": created_at,
+        }
+
+    def add_directory(self, dir_path: Path) -> Dict[str, Any]:
+        if not dir_path.exists() or not dir_path.is_dir():
+            raise ValueError(f"O diretório {dir_path} não existe ou não é válido.")
+
+        docs_added = 0
+        chunks_added = 0
+        ignored_dirs = {".git", "node_modules", "venv", ".venv", "__pycache__", ".next", "dist", "build"}
+        
+        for root, dirs, files in os.walk(dir_path):
+            dirs[:] = [d for d in dirs if d not in ignored_dirs]
+            for file in files:
+                file_path = Path(root) / file
+                # Ignore very large or unreadable files easily
+                if file_path.suffix.lower() in {".exe", ".dll", ".so", ".zip", ".png", ".jpg", ".jpeg", ".mp4", ".mp3", ".lock"}:
+                    continue
+                    
+                try:
+                    rel_name = str(file_path.relative_to(dir_path))
+                    res = self.add_document(file_path, rel_name)
+                    docs_added += 1
+                    chunks_added += res["chunk_count"]
+                except Exception as e:
+                    print(f"Erro ao ler {file_path}: {e}")
+
+        return {
+            "status": "success",
+            "directory": str(dir_path),
+            "documents_indexed": docs_added,
+            "chunks_created": chunks_added
         }
 
     def search(self, question: str, limit: int = 4) -> List[Dict[str, Any]]:

@@ -7,3 +7,4 @@ chromadb==0.4.24
 python-dotenv==1.0.1
 docx2txt
 pypdf
+langchain-text-splitters==0.0.1

@@ -56,6 +56,20 @@ async def list_documents() -> dict[str, object]:
     return {"documents": service.list_documents()}
 
 
+class SyncRequest(BaseModel):
+    directory_path: str = Field(..., min_length=1)
+
+@app.post("/api/repo/sync")
+async def sync_repository(request: SyncRequest) -> dict[str, object]:
+    path = Path(request.directory_path)
+    if not path.exists():
+        raise HTTPException(status_code=400, detail="Caminho não encontrado")
+    
+    try:
+        return service.add_directory(path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 @app.post("/api/query")
 async def query_documents(request: QueryRequest) -> dict[str, object]:
     return service.answer(request.question, use_llm=request.use_llm)
