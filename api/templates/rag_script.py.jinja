@@ -1,0 +1,64 @@
+import os
+
+{% if include_api_key %}
+from dotenv import load_dotenv
+load_dotenv()
+{% endif %}
+
+{% if vector_db == 'chromadb' %}
+import chromadb
+from langchain_community.vectorstores import Chroma
+{% elif vector_db == 'faiss' %}
+from langchain_community.vectorstores import FAISS
+{% endif %}
+
+{% if chunk_strategy == 'recursive' %}
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+{% elif chunk_strategy == 'character' %}
+from langchain_text_splitters import CharacterTextSplitter
+{% endif %}
+
+def load_and_chunk_documents(filepath: str):
+    print(f"Loading documents from {filepath}...")
+    # TODO: Add sua logica de carregamento de documentos aqui
+    docs = []
+    
+    {% if chunk_strategy == 'recursive' %}
+    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    {% elif chunk_strategy == 'character' %}
+    text_splitter = CharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    {% else %}
+    text_splitter = None
+    {% endif %}
+    
+    if text_splitter:
+        chunks = text_splitter.split_documents(docs)
+        return chunks
+    return docs
+
+def init_vector_db():
+    print("Initializing Vector DB: {{ vector_db }}")
+    {% if vector_db == 'chromadb' %}
+    # ChromaDB setup
+    # db = Chroma.from_documents(documents=chunks, embedding=embeddings)
+    {% elif vector_db == 'faiss' %}
+    # FAISS setup
+    # db = FAISS.from_documents(documents=chunks, embedding=embeddings)
+    {% endif %}
+    pass
+
+def init_llm():
+    print("Initializing LLM Provider: {{ llm_provider }}")
+    {% if llm_provider == 'openai' %}
+    from langchain_openai import ChatOpenAI
+    # llm = ChatOpenAI(model="gpt-3.5-turbo")
+    {% elif llm_provider == 'anthropic' %}
+    from langchain_anthropic import ChatAnthropic
+    # llm = ChatAnthropic(model="claude-3-haiku-20240307")
+    {% endif %}
+    pass
+
+if __name__ == "__main__":
+    print("Starting RAG Pipeline...")
+    init_vector_db()
+    init_llm()
