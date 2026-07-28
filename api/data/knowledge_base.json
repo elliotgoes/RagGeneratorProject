@@ -1,0 +1,13 @@
+[
+  {
+    "id": "doc-1",
+    "name": "tmp_support_manual.txt",
+    "type": "txt",
+    "pages": 1,
+    "chunk_count": 1,
+    "chunks": [
+      "Manual de suporte Atenção: para erros 503, reinicie o serviço app-x e valide o log do sistema."
+    ],
+    "created_at": "1785258676.8594007"
+  }
+]

@@ -1,62 +1,61 @@
-import os
-import io
-import zipfile
-from fastapi import FastAPI, Response
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import Optional
-from jinja2 import Environment, FileSystemLoader
 
-app = FastAPI(title="RAG Template Generator API")
+from api.rag_service import KnowledgeBaseService
 
-class RAGRequestModel(BaseModel):
-    llm_provider: str = Field(...)
-    vector_db: str = Field(...)
-    chunk_strategy: str = Field(...)
-    include_api_key: Optional[bool] = True
+app = FastAPI(title="RAG Support Assistant API")
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
-env = Environment(
-    loader=FileSystemLoader(TEMPLATES_DIR),
-    trim_blocks=True,
-    lstrip_blocks=True
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-@app.post("/api/generate")
-async def generate_script(request: RAGRequestModel):
-    params = request.model_dump()
-    template = env.get_template("rag_script.py.jinja")
-    script_content = template.render(**params)
-    
-    # Criar um arquivo .zip em memória
-    zip_buffer = io.BytesIO()
-    with zipfile.ZipFile(zip_buffer, "a", zipfile.ZIP_DEFLATED, False) as zip_file:
-        # Adiciona o script principal
-        zip_file.writestr("rag_script.py", script_content)
-        
-        # Adiciona o .env.example
-        env_content = "OPENAI_API_KEY=your_openai_key_here\n" if params['llm_provider'] == 'openai' else "ANTHROPIC_API_KEY=your_anthropic_key_here\n"
-        zip_file.writestr(".env.example", env_content)
-        
-        # Adiciona o requirements.txt dinamicamente
-        reqs = ["python-dotenv", "langchain"]
-        if params['vector_db'] == 'chromadb':
-            reqs.append("chromadb")
-            reqs.append("langchain-community")
-        elif params['vector_db'] == 'faiss':
-            reqs.append("faiss-cpu")
-            reqs.append("langchain-community")
-            
-        if params['llm_provider'] == 'openai':
-            reqs.append("langchain-openai")
-        elif params['llm_provider'] == 'anthropic':
-            reqs.append("langchain-anthropic")
-            
-        zip_file.writestr("requirements.txt", "\n".join(reqs))
-    
-    # Retorna o arquivo zip
-    return Response(
-        content=zip_buffer.getvalue(), 
-        media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename=rag_project.zip"}
-    )
+service = KnowledgeBaseService()
+
+
+class QueryRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+
+
+@app.get("/health")
+async def healthcheck() -> dict[str, object]:
+    return {"status": "ok", "documents": len(service.list_documents())}
+
+
+@app.post("/api/documents/upload")
+async def upload_documents(files: list[UploadFile] = File(...)) -> dict[str, object]:
+    if not files:
+        raise HTTPException(status_code=400, detail="Nenhum arquivo enviado")
+
+    uploaded_documents: list[dict[str, object]] = []
+    for upload in files:
+        if not upload.filename:
+            continue
+        file_path = None
+        try:
+            file_path = Path(upload.filename)
+            with file_path.open("wb") as handle:
+                handle.write(await upload.read())
+            uploaded_documents.append(service.add_document(file_path, upload.filename))
+        finally:
+            if file_path is not None and file_path.exists():
+                file_path.unlink(missing_ok=True)
+
+    return {"documents": uploaded_documents}
+
+
+@app.get("/api/documents")
+async def list_documents() -> dict[str, object]:
+    return {"documents": service.list_documents()}
+
+
+@app.post("/api/query")
+async def query_documents(request: QueryRequest) -> dict[str, object]:
+    return service.answer(request.question)
+

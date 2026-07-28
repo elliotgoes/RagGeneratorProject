@@ -1,183 +1,350 @@
-'use client';
+"use client";
 
-import { useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+
+type Citation = {
+  document_name: string;
+  text: string;
+  score: number;
+};
+
+type DocumentEntry = {
+  id: string;
+  name: string;
+  type: string;
+  pages: number;
+  chunk_count: number;
+  created_at: string;
+};
+
+type ChatMessage = {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  citations?: Citation[];
+  evidenceLabel?: string;
+  evidenceScore?: number;
+};
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
 export default function Home() {
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    llm_provider: 'openai',
-    vector_db: 'chromadb',
-    chunk_strategy: 'recursive',
-    include_api_key: true
-  });
+  const [uploading, setUploading] = useState(false);
+  const [documents, setDocuments] = useState<DocumentEntry[]>([]);
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [history, setHistory] = useState<
+    Array<{ title: string; messages: ChatMessage[] }>
+  >([]);
+  const [statusMessage, setStatusMessage] = useState(
+    "Suba PDFs, DOCX ou TXT e comece o raciocínio.",
+  );
 
-  const handleChange = (e: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => {
-    const { name, value, type } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked : value
-    }));
-  };
+  useEffect(() => {
+    void loadDocuments();
+    const savedHistory = window.localStorage.getItem("support-history");
+    if (savedHistory) {
+      try {
+        setHistory(JSON.parse(savedHistory));
+      } catch {
+        window.localStorage.removeItem("support-history");
+      }
+    }
+  }, []);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    
+  const loadDocuments = async () => {
     try {
-      // Connect to local FastAPI backend
-      const response = await fetch('/api/generate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(formData),
-      });
-
+      const response = await fetch(`${API_URL}/api/documents`);
       if (!response.ok) {
-        throw new Error('Falha na geração do template');
+        throw new Error("Não foi possível carregar os documentos");
       }
-
-      // Handle the file download
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      // Extract filename if provided, else use default
-      const contentDisposition = response.headers.get('content-disposition');
-      let filename = 'rag_script.py';
-      if (contentDisposition && contentDisposition.indexOf('filename=') !== -1) {
-        filename = contentDisposition.split('filename=')[1].replace(/['"]/g, '');
-      }
-      
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      const data = await response.json();
+      setDocuments(data.documents ?? []);
     } catch (error) {
       console.error(error);
-      alert("Erro ao gerar o template. Verifique se o back-end está rodando (localhost:8000).");
+      setStatusMessage(
+        "Backend ainda não respondeu. Inicie o servidor Python em 8000.",
+      );
+    }
+  };
+
+  const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    if (!files.length) return;
+
+    setUploading(true);
+    setStatusMessage("Indexando os documentos…");
+    const formData = new FormData();
+    files.forEach((file) => formData.append("files", file));
+
+    try {
+      const response = await fetch(`${API_URL}/api/documents/upload`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!response.ok) throw new Error("Falha no upload");
+      const data = await response.json();
+      setDocuments(data.documents ?? []);
+      setStatusMessage(
+        `${data.documents.length} documento(s) indexado(s) com sucesso.`,
+      );
+      event.target.value = "";
+    } catch (error) {
+      console.error(error);
+      setStatusMessage(
+        "Upload falhou. Verifique o backend e os tipos de arquivo.",
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!question.trim()) return;
+
+    const userMessage: ChatMessage = {
+      id: Date.now(),
+      role: "user",
+      content: question,
+    };
+    const nextMessages = [...messages, userMessage];
+    setMessages(nextMessages);
+    setLoading(true);
+    setStatusMessage("Buscando trechos relevantes…");
+
+    try {
+      const response = await fetch(`${API_URL}/api/query`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+      if (!response.ok) throw new Error("Falha na busca");
+      const result = await response.json();
+
+      const assistantMessage: ChatMessage = {
+        id: Date.now() + 1,
+        role: "assistant",
+        content: result.answer,
+        citations: result.citations ?? [],
+        evidenceLabel: result.evidence_label,
+        evidenceScore: result.evidence_score,
+      };
+
+      const updatedMessages = [...nextMessages, assistantMessage];
+      setMessages(updatedMessages);
+      setQuestion("");
+      setStatusMessage("Resposta pronta com citações e evidência.");
+
+      const nextHistory = [
+        {
+          title: question.slice(0, 36) || "Nova conversa",
+          messages: updatedMessages,
+        },
+        ...history,
+      ].slice(0, 6);
+      setHistory(nextHistory);
+      window.localStorage.setItem(
+        "support-history",
+        JSON.stringify(nextHistory),
+      );
+    } catch (error) {
+      console.error(error);
+      setStatusMessage("Não foi possível buscar a resposta. Tente novamente.");
     } finally {
       setLoading(false);
     }
   };
 
+  const restoreConversation = (entry: {
+    title: string;
+    messages: ChatMessage[];
+  }) => {
+    setMessages(entry.messages);
+    setStatusMessage(`Conversa restaurada: ${entry.title}`);
+  };
+
   return (
-    <main className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden">
-      
-      {/* Background decorations */}
+    <main className="min-h-screen p-4 sm:p-6 lg:p-8 relative overflow-hidden">
       <div className="absolute top-1/4 left-1/4 w-72 h-72 bg-purple-600 rounded-full mix-blend-multiply filter blur-[80px] opacity-30 animate-blob"></div>
       <div className="absolute top-1/3 right-1/4 w-72 h-72 bg-pink-600 rounded-full mix-blend-multiply filter blur-[80px] opacity-30 animate-blob animation-delay-2000"></div>
 
-      <div className="max-w-3xl w-full z-10">
-        {/* Header Section */}
-        <div className="text-center mb-10">
-          <h1 className="text-5xl font-extrabold tracking-tight mb-4 bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-500">
-            RAG Template Generator
-          </h1>
-          <p className="text-lg text-[var(--color-text-muted)]">
-            Configure seu pipeline Retrieval-Augmented Generation em segundos e baixe o código pronto para rodar.
-          </p>
-        </div>
-
-        {/* Glassmorphism Form Card */}
-        <div className="glass-panel rounded-2xl p-8 sm:p-10">
-          <form onSubmit={handleSubmit} className="space-y-6">
-            
-            {/* LLM Provider */}
-            <div>
-              <label className="block text-sm font-medium mb-2 text-gray-200" htmlFor="llm_provider">
-                Provider do LLM
-              </label>
-              <select 
-                id="llm_provider"
-                name="llm_provider" 
-                value={formData.llm_provider}
-                onChange={handleChange}
-                className="w-full glass-input rounded-xl p-4 appearance-none"
-              >
-                <option value="openai" className="bg-slate-800">OpenAI (GPT-4 / GPT-3.5)</option>
-                <option value="anthropic" className="bg-slate-800">Anthropic (Claude 3)</option>
-              </select>
+      <div className="max-w-7xl mx-auto relative z-10 space-y-6">
+        <section className="glass-panel rounded-3xl p-6 sm:p-8">
+          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
+            <div className="max-w-2xl">
+              <p className="text-sm font-semibold uppercase tracking-[0.3em] text-purple-300">
+                Assistente local de suporte
+              </p>
+              <h1 className="text-4xl sm:text-5xl font-extrabold mt-2 bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-500">
+                Um buscador inteligente para manuais técnicos com auditabilidade.
+              </h1>
+              <p className="mt-4 text-lg text-[var(--color-text-muted)]">
+                Faça upload de documentos, pergunte em linguagem natural e
+                receba respostas com fontes e evidência visual.
+              </p>
             </div>
-
-            {/* Vector DB */}
-            <div>
-              <label className="block text-sm font-medium mb-2 text-gray-200" htmlFor="vector_db">
-                Banco Vetorial
-              </label>
-              <select 
-                id="vector_db"
-                name="vector_db" 
-                value={formData.vector_db}
-                onChange={handleChange}
-                className="w-full glass-input rounded-xl p-4 appearance-none"
-              >
-                <option value="chromadb" className="bg-slate-800">ChromaDB (Local, Open Source)</option>
-                <option value="faiss" className="bg-slate-800">FAISS (Facebook AI Similarity Search)</option>
-              </select>
+            <div className="rounded-2xl border border-white/10 bg-slate-950/50 px-4 py-3 text-sm text-slate-300">
+              <p className="font-semibold text-white">Status</p>
+              <p>{statusMessage}</p>
             </div>
+          </div>
+        </section>
 
-            {/* Chunk Strategy */}
-            <div>
-              <label className="block text-sm font-medium mb-2 text-gray-200" htmlFor="chunk_strategy">
-                Estratégia de Chunking
-              </label>
-              <select 
-                id="chunk_strategy"
-                name="chunk_strategy" 
-                value={formData.chunk_strategy}
-                onChange={handleChange}
-                className="w-full glass-input rounded-xl p-4 appearance-none"
-              >
-                <option value="recursive" className="bg-slate-800">Recursive Character Splitter (Recomendado)</option>
-                <option value="character" className="bg-slate-800">Character Splitter (Básico)</option>
-              </select>
-            </div>
+        <section className="grid grid-cols-1 xl:grid-cols-[1.1fr_0.9fr] gap-6">
+          <div className="space-y-6">
+            <div className="glass-panel rounded-3xl p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-xl font-semibold">
+                    Base de conhecimento
+                  </h2>
+                  <p className="text-sm text-[var(--color-text-muted)]">
+                    Arquivos carregados e prontos para consulta.
+                  </p>
+                </div>
+                <label className="cursor-pointer rounded-xl border border-white/10 bg-slate-900/70 px-4 py-2 text-sm font-medium text-white hover:border-purple-400 transition">
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.docx,.txt,.md"
+                    className="hidden"
+                    onChange={handleUpload}
+                  />
+                  {uploading ? "Indexando…" : "Enviar documentos"}
+                </label>
+              </div>
 
-            {/* API Key inclusion */}
-            <div className="flex items-center space-x-3 pt-2">
-              <input 
-                type="checkbox" 
-                id="include_api_key"
-                name="include_api_key"
-                checked={formData.include_api_key}
-                onChange={handleChange}
-                className="w-5 h-5 rounded border-gray-600 text-purple-500 focus:ring-purple-500 bg-slate-800 cursor-pointer"
-              />
-              <label htmlFor="include_api_key" className="text-sm cursor-pointer select-none text-gray-300">
-                Incluir carregamento de .env (API Keys)
-              </label>
-            </div>
-
-            {/* Submit Button */}
-            <div className="pt-6">
-              <button 
-                type="submit" 
-                disabled={loading}
-                className={`w-full btn-gradient text-white font-bold py-4 px-8 rounded-xl flex items-center justify-center space-x-2 ${loading ? 'opacity-70 cursor-not-allowed' : ''}`}
-              >
-                {loading ? (
-                  <>
-                    <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                    </svg>
-                    <span>Gerando Pipeline...</span>
-                  </>
+              <div className="mt-5 grid gap-3">
+                {documents.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-white/10 bg-slate-950/50 p-4 text-sm text-[var(--color-text-muted)]">
+                    Nenhum documento ainda. Faça o upload de um manual ou
+                    contrato para começar.
+                  </div>
                 ) : (
-                  <>
-                    <span>Gerar Arquivo Python</span>
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                    </svg>
-                  </>
+                  documents.map((document) => (
+                    <div
+                      key={document.id}
+                      className="rounded-2xl border border-white/10 bg-slate-950/50 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="font-medium text-white">
+                            {document.name}
+                          </p>
+                          <p className="text-sm text-[var(--color-text-muted)]">
+                            {document.type} • {document.pages} página(s) •{" "}
+                            {document.chunk_count} trechos
+                          </p>
+                        </div>
+                        <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+                          Indexado
+                        </span>
+                      </div>
+                    </div>
+                  ))
                 )}
-              </button>
+              </div>
             </div>
 
-          </form>
-        </div>
+            <div className="glass-panel rounded-3xl p-6">
+              <h2 className="text-xl font-semibold">Conversas recentes</h2>
+              <div className="mt-4 space-y-2">
+                {history.length === 0 ? (
+                  <p className="text-sm text-[var(--color-text-muted)]">
+                    As conversas aparecerão aqui para você retomar depois.
+                  </p>
+                ) : (
+                  history.map((entry, index) => (
+                    <button
+                      key={`${entry.title}-${index}`}
+                      onClick={() => restoreConversation(entry)}
+                      className="w-full rounded-2xl border border-white/10 bg-slate-950/50 p-3 text-left text-sm text-slate-300 hover:border-purple-400 transition"
+                    >
+                      <p className="font-medium text-white">{entry.title}</p>
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        {entry.messages.length} mensagens
+                      </p>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="glass-panel rounded-3xl p-6 flex flex-col">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-xl font-semibold">Chat com citações</h2>
+                <p className="text-sm text-[var(--color-text-muted)]">
+                  Pergunte e veja por que a resposta foi escolhida.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex-1 space-y-4 overflow-y-auto">
+              {messages.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/10 bg-slate-950/50 p-4 text-sm text-[var(--color-text-muted)]">
+                  Tente algo como: “Como reiniciar o serviço X?” ou “Qual passo
+                  seguir para resolver o erro 503?”
+                </div>
+              ) : (
+                messages.map((message) => (
+                  <div
+                    key={message.id}
+                    className={`rounded-2xl p-4 ${message.role === "user" ? "bg-purple-500/10 border border-purple-400/20 ml-4" : "bg-slate-950/60 border border-white/10 mr-4"}`}
+                  >
+                    <p className="text-sm text-white whitespace-pre-wrap">
+                      {message.content}
+                    </p>
+                    {message.role === "assistant" &&
+                    (message.evidenceLabel ||
+                      message.evidenceScore !== undefined) ? (
+                      <div className="mt-3 inline-flex items-center rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300">
+                        {message.evidenceLabel} •{" "}
+                        {message.evidenceScore?.toFixed(2)}
+                      </div>
+                    ) : null}
+                    {message.citations && message.citations.length > 0 ? (
+                      <div className="mt-4 space-y-2">
+                        {message.citations.map((citation, index) => (
+                          <div
+                            key={`${citation.document_name}-${index}`}
+                            className="rounded-xl border border-white/10 bg-slate-900/80 p-3"
+                          >
+                            <p className="text-xs uppercase tracking-[0.25em] text-purple-300">
+                              {citation.document_name}
+                            </p>
+                            <p className="mt-2 text-sm text-slate-200">
+                              {citation.text}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-5 space-y-3">
+              <textarea
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+                placeholder="Descreva o problema ou pergunte algo ao seu conhecimento técnico…"
+                className="w-full min-h-[100px] rounded-2xl border border-white/10 bg-slate-950/70 p-4 text-sm text-white outline-none focus:border-purple-400"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full btn-gradient rounded-2xl px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {loading ? "Buscando…" : "Perguntar ao assistente"}
+              </button>
+            </form>
+          </div>
+        </section>
       </div>
     </main>
   );
