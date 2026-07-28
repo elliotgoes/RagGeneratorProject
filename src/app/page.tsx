@@ -38,8 +38,9 @@ export default function Home() {
     Array<{ title: string; messages: ChatMessage[] }>
   >([]);
   const [statusMessage, setStatusMessage] = useState(
-    "Suba PDFs, DOCX ou TXT e comece o raciocínio.",
+    "Suba seus projetos/documentos no Banco Nativo e comece.",
   );
+  const [useLLM, setUseLLM] = useState(false);
 
   useEffect(() => {
     void loadDocuments();
@@ -118,7 +119,7 @@ export default function Home() {
       const response = await fetch(`${API_URL}/api/query`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, use_llm: useLLM }),
       });
       if (!response.ok) throw new Error("Falha na busca");
       const result = await response.json();
@@ -178,7 +179,7 @@ export default function Home() {
                 Assistente local de suporte
               </p>
               <h1 className="text-4xl sm:text-5xl font-extrabold mt-2 bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-500">
-                Um buscador inteligente para manuais técnicos com auditabilidade.
+                O Segundo Cérebro do Desenvolvedor (Banco Nativo)
               </h1>
               <p className="mt-4 text-lg text-[var(--color-text-muted)]">
                 Faça upload de documentos, pergunte em linguagem natural e
@@ -335,12 +336,24 @@ export default function Home() {
                 placeholder="Descreva o problema ou pergunte algo ao seu conhecimento técnico…"
                 className="w-full min-h-[100px] rounded-2xl border border-white/10 bg-slate-950/70 p-4 text-sm text-white outline-none focus:border-purple-400"
               />
+              <div className="flex items-center gap-2 px-1 pb-1">
+                <input
+                  type="checkbox"
+                  id="use-llm"
+                  checked={useLLM}
+                  onChange={(e) => setUseLLM(e.target.checked)}
+                  className="w-4 h-4 rounded border-white/20 bg-slate-900 text-purple-500 focus:ring-purple-500/30"
+                />
+                <label htmlFor="use-llm" className="text-sm text-slate-300 select-none cursor-pointer">
+                  Sintetizar resposta com IA (Requer OPENAI_API_KEY)
+                </label>
+              </div>
               <button
                 type="submit"
                 disabled={loading}
                 className="w-full btn-gradient rounded-2xl px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-70"
               >
-                {loading ? "Buscando…" : "Perguntar ao assistente"}
+                {loading ? "Buscando no banco…" : useLLM ? "Pensar com Inteligência Artificial" : "Buscar Rápido (Sem IA)"}
               </button>
             </form>
           </div>

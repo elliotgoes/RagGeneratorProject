@@ -21,6 +21,7 @@ service = KnowledgeBaseService()
 
 class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1)
+    use_llm: bool = False
 
 
 @app.get("/health")
@@ -57,5 +58,5 @@ async def list_documents() -> dict[str, object]:
 
 @app.post("/api/query")
 async def query_documents(request: QueryRequest) -> dict[str, object]:
-    return service.answer(request.question)
+    return service.answer(request.question, use_llm=request.use_llm)
 

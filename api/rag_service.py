@@ -1,23 +1,24 @@
-import json
 import os
 import re
+import chromadb
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from docx import Document as DocxDocument
 from pypdf import PdfReader
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+from chromadb.utils import embedding_functions
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
-KNOWLEDGE_BASE_PATH = DATA_DIR / "knowledge_base.json"
+CHROMA_DB_PATH = DATA_DIR / "chroma_db"
 
 
 def score_to_label(score: float) -> str:
-    if score >= 0.75:
+    # Chroma returns distances. We map distance to pseudo-similarity score.
+    similarity = max(0.0, 1.0 - score)
+    if similarity >= 0.75:
         return "Confiabilidade Alta"
-    if score >= 0.45:
+    if similarity >= 0.45:
         return "Confiabilidade Média"
     return "Confiabilidade Baixa"
 
@@ -74,122 +75,174 @@ def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> List[str]
 
     if not chunks:
         return [text[:chunk_size]]
-
-    final_chunks: List[str] = []
-    for idx, chunk in enumerate(chunks):
-        final_chunks.append(chunk)
-        if idx < len(chunks) - 1 and len(chunk) > chunk_size:
-            continue
-    return final_chunks
+    return chunks
 
 
 class KnowledgeBaseService:
-    def __init__(self, storage_path: Optional[Path] = None):
-        self.storage_path = storage_path or KNOWLEDGE_BASE_PATH
-        self.documents: List[Dict[str, Any]] = []
-        self._load()
-
-    def _load(self) -> None:
-        if self.storage_path.exists():
-            with self.storage_path.open("r", encoding="utf-8") as handle:
-                self.documents = json.load(handle)
-        else:
-            self.documents = []
-
-    def _save(self) -> None:
-        self.storage_path.parent.mkdir(exist_ok=True, parents=True)
-        with self.storage_path.open("w", encoding="utf-8") as handle:
-            json.dump(self.documents, handle, ensure_ascii=False, indent=2)
+    def __init__(self):
+        # Native Database for the individual dev!
+        self.client = chromadb.PersistentClient(path=str(CHROMA_DB_PATH))
+        
+        # Default local embeddings (No OpenAI required just to index and search!)
+        self.embedding_fn = embedding_functions.DefaultEmbeddingFunction()
+        
+        self.collection = self.client.get_or_create_collection(
+            name="dev_second_brain",
+            embedding_function=self.embedding_fn
+        )
 
     def list_documents(self) -> List[Dict[str, Any]]:
-        return list(self.documents)
+        # Extrai metadados únicos baseados nos chunks
+        results = self.collection.get(include=["metadatas"])
+        if not results or not results["metadatas"]:
+            return []
+            
+        docs_map = {}
+        for meta in results["metadatas"]:
+            if meta and "document_name" in meta:
+                doc_name = meta["document_name"]
+                if doc_name not in docs_map:
+                    docs_map[doc_name] = {
+                        "id": meta.get("document_id", ""),
+                        "name": doc_name,
+                        "type": meta.get("type", "unknown"),
+                        "pages": meta.get("pages", 1),
+                        "chunk_count": 0,
+                        "created_at": meta.get("created_at", "")
+                    }
+                docs_map[doc_name]["chunk_count"] += 1
+                
+        return list(docs_map.values())
 
     def add_document(self, file_path: Path, original_name: str) -> Dict[str, Any]:
         text, page_count = extract_text_from_file(file_path)
         chunks = chunk_text(text)
-        document_entry = {
-            "id": f"doc-{len(self.documents) + 1}",
+        
+        # Remove chunks antigos se o arquivo tiver o mesmo nome
+        existing = self.collection.get(where={"document_name": original_name})
+        if existing and existing["ids"]:
+            self.collection.delete(ids=existing["ids"])
+            
+        doc_id = f"doc-{original_name.replace(' ', '_')}"
+        created_at = str(Path(file_path).stat().st_mtime)
+        file_type = file_path.suffix.lower().lstrip(".")
+        
+        ids = []
+        metadatas = []
+        documents = []
+        
+        for idx, chunk in enumerate(chunks):
+            ids.append(f"{doc_id}-chunk-{idx}")
+            documents.append(chunk)
+            metadatas.append({
+                "document_name": original_name,
+                "document_id": doc_id,
+                "chunk_index": idx,
+                "type": file_type,
+                "pages": page_count,
+                "created_at": created_at
+            })
+            
+        if documents:
+            self.collection.add(
+                documents=documents,
+                metadatas=metadatas,
+                ids=ids
+            )
+            
+        return {
+            "id": doc_id,
             "name": original_name,
-            "type": file_path.suffix.lower().lstrip("."),
+            "type": file_type,
             "pages": page_count,
             "chunk_count": len(chunks),
-            "chunks": chunks,
-            "created_at": str(Path(file_path).stat().st_mtime),
+            "created_at": created_at,
         }
 
-        # Replace existing document with same name if it exists
-        self.documents = [doc for doc in self.documents if doc["name"] != original_name]
-        self.documents.append(document_entry)
-        self._save()
-        return document_entry
-
     def search(self, question: str, limit: int = 4) -> List[Dict[str, Any]]:
-        if not self.documents:
+        if self.collection.count() == 0:
             return []
-
-        all_chunks: List[Dict[str, Any]] = []
-        for document in self.documents:
-            for idx, chunk in enumerate(document["chunks"]):
-                all_chunks.append(
-                    {
-                        "document_name": document["name"],
-                        "document_id": document["id"],
-                        "chunk_index": idx,
-                        "text": chunk,
-                    }
-                )
-
-        if not all_chunks:
+            
+        results = self.collection.query(
+            query_texts=[question],
+            n_results=limit,
+            include=["documents", "metadatas", "distances"]
+        )
+        
+        if not results or not results["documents"] or not results["documents"][0]:
             return []
+            
+        matches = []
+        for doc, meta, dist in zip(results["documents"][0], results["metadatas"][0], results["distances"][0]):
+            matches.append({
+                "document_name": meta["document_name"],
+                "document_id": meta["document_id"],
+                "chunk_index": meta["chunk_index"],
+                "text": doc,
+                "score": float(dist) # In Chroma, lower distance means higher similarity
+            })
+            
+        return matches
 
-        texts = [entry["text"] for entry in all_chunks]
-        vectorizer = TfidfVectorizer(stop_words="english")
-        matrix = vectorizer.fit_transform(texts + [question])
-        query_vector = matrix[-1]
-        chunk_vectors = matrix[:-1]
-        scores = cosine_similarity(query_vector, chunk_vectors)[0]
-
-        ranked = []
-        for entry, score in zip(all_chunks, scores):
-            ranked.append({**entry, "score": float(score)})
-
-        ranked.sort(key=lambda item: item["score"], reverse=True)
-        return ranked[:limit]
-
-    def answer(self, question: str, limit: int = 4) -> Dict[str, Any]:
+    def answer(self, question: str, limit: int = 4, use_llm: bool = False) -> Dict[str, Any]:
         matches = self.search(question, limit=limit)
         if not matches:
             return {
-                "answer": "Ainda não há documentos indexados o suficiente para responder com confiança. Faça upload de PDFs, DOCX ou TXT e tente novamente.",
+                "answer": "A base de dados nativa está vazia. Faça upload de manuais/projetos primeiro.",
                 "citations": [],
                 "evidence_score": 0.0,
-                "evidence_label": score_to_label(0.0),
+                "evidence_label": score_to_label(1.0),
             }
 
         top_match = matches[0]
-        top_text = top_match["text"]
-        preview = top_text[:240].strip()
-        if len(top_text) > 240:
-            preview = preview + "..."
-
-        answer = (
-            f"Encontrei trechos relevantes em {top_match['document_name']}. "
-            f"Em resumo: {preview}"
-        )
-        evidence_score = max(0.0, min(1.0, top_match["score"]))
-        evidence_label = score_to_label(evidence_score)
-
+        # Invertemos a distancia para virar um score (1.0 = perfeito, 0.0 = ruim)
+        evidence_score = max(0.0, 1.0 - top_match["score"])
+        evidence_label = score_to_label(top_match["score"])
+        
         citations = [
             {
                 "document_name": match["document_name"],
                 "text": match["text"],
-                "score": round(match["score"], 3),
+                "score": round(max(0.0, 1.0 - match["score"]), 3),
             }
             for match in matches
         ]
 
+        if not use_llm:
+            # Resposta Rápida (Pré-pronta / Sem LLM)
+            top_text = top_match["text"]
+            preview = top_text[:350].strip()
+            if len(top_text) > 350:
+                preview = preview + "..."
+                
+            answer_text = (
+                f"**[MODO RÁPIDO - Banco Nativo]**\nTrecho mais relevante encontrado em `{top_match['document_name']}`:\n\n"
+                f"{preview}"
+            )
+        else:
+            # Modo Inteligente (Com LLM)
+            context_parts = [f"ARQUIVO: {m['document_name']}\nTRECHO: {m['text']}\n" for m in matches]
+            context_str = "\n".join(context_parts)
+            
+            api_key = os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                answer_text = (
+                    "⚠️ **Atenção: OPENAI_API_KEY não encontrada no `.env`!**\n\n"
+                    "O Banco Nativo achou os trechos, mas a síntese da IA requer a chave."
+                )
+            else:
+                from langchain_openai import ChatOpenAI
+                from langchain_core.messages import HumanMessage, SystemMessage
+                
+                chat = ChatOpenAI(temperature=0, openai_api_key=api_key, model="gpt-3.5-turbo")
+                sys_msg = SystemMessage(content="Você é o Segundo Cérebro do Desenvolvedor. Responda baseando-se EXATAMENTE no contexto abaixo do banco de dados nativo do usuário. Se não houver info, avise.")
+                usr_msg = HumanMessage(content=f"CONTEXTO:\n{context_str}\n\nPERGUNTA: {question}")
+                
+                response = chat.invoke([sys_msg, usr_msg])
+                answer_text = f"**[MODO INTELIGENTE - IA]**\n\n{response.content}"
+
         return {
-            "answer": answer,
+            "answer": answer_text,
             "citations": citations,
             "evidence_score": round(evidence_score, 3),
             "evidence_label": evidence_label,
